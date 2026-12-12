@@ -144,6 +144,7 @@ All Docker Compose host ports in [`docker-compose.yml`](docker-compose.yml) are 
 | **Grafana** | `http://localhost:3000` | Login with `GRAFANA_USER` / `GRAFANA_PASSWORD` from `.env` |
 | **MinIO Object Storage Console** | `http://localhost:9001` | Login with `S3_ACCESS_KEY` / `S3_SECRET_KEY` from `.env` |
 | **Grafana Loki** | `http://localhost:3100/ready` | Centralized log ingestion endpoint |
+| **SonarQube Community Build** | `http://127.0.0.1:9002` | Local code quality UI (`infra/sonarqube/docker-compose.sonarqube.yml`) |
 
 ---
 
@@ -256,20 +257,20 @@ Return to **Manage Jenkins** -> **Nodes**: `netinfrax-agent` should now show as 
 
 ### 5. Push Changes to GitHub (Before Triggering `NetInfraX-CI`)
 
-`NetInfraX-CI` pulls `Jenkinsfile` from `https://github.com/Kartikborade80/NetInfraX.git` (`*/main`) using credential ID `github-netinfrax`. Always exclude secrets (`.env`, `infra/jenkins/.env.jenkins`) and generated runtime files (`backend/celerybeat-schedule.*`):
+`NetInfraX-CI` pulls `Jenkinsfile` from `https://github.com/Kartikborade80/NetInfraX.git` (`*/main`) using credential ID `github-netinfrax`. Always exclude secrets (`.env`, `infra/jenkins/.env.jenkins`, `infra/sonarqube/.env.sonarqube`) and generated runtime files (`backend/celerybeat-schedule.*`):
 
 ```powershell
 git status --short
-git add .gitignore Jenkinsfile README.md docker-compose.yml backend/pyproject.toml backend/uv.lock collector/pyproject.toml infra/jenkins/Dockerfile.agent infra/jenkins/docker-compose.jenkins-agent.yml infra/jenkins/.env.jenkins.example
-git commit -m "Harden Compose ports, fix Celery packaging, and finalize Jenkins CI pipeline"
+git add .gitignore Jenkinsfile README.md docker-compose.yml sonar-project.properties backend/pyproject.toml backend/uv.lock collector/pyproject.toml collector/uv.lock frontend/package.json frontend/package-lock.json frontend/vite.config.js infra/jenkins/Dockerfile.agent infra/jenkins/docker-compose.jenkins-agent.yml infra/jenkins/.env.jenkins.example infra/sonarqube/docker-compose.sonarqube.yml infra/sonarqube/.env.sonarqube.example infra/sonarqube/README.md
+git commit -m "Add local SonarQube stack, SonarScanner CLI, coverage configs, and Jenkins Quality Gate stages"
 git push origin main
 ```
 
-*(Local generated `backend/celerybeat-schedule.*` files are untracked via `.gitignore` and removed from the Git index with `git rm --cached`.)*
+*(Local generated `backend/celerybeat-schedule.*` files are untracked via `.gitignore` and removed from the Git index with `git rm --cached`. See [infra/sonarqube/README.md](infra/sonarqube/README.md) for SonarQube server startup, token setup, and Jenkins webhook configuration.)*
 
 ### 6. Jenkins Pipeline Stages (`Jenkinsfile`)
 
-`Jenkinsfile` targets `agent { label 'netinfrax-agent' }`, runs all 15 mandatory CI stages (`Checkout Source Code`, `Verify Build Environment`, `Install Frontend Dependencies`, `Frontend ESLint`, `Frontend Vitest`, `Frontend Production Build`, `Install Backend Dependencies`, `Backend Ruff`, `Backend Pytest`, `Backend Coverage`, `Collector Testing`, `Docker Compose Validation`, `Docker Image Build` via rootless BuildKit, `Publish Test Reports` via JUnit XML, `Archive Build Artifacts`), keeps SonarQube and external Trivy/Snyk scans optional via boolean parameters, and disables AWS ECR/EKS/Staging/Production stages (`ENABLE_AWS_DEPLOY=false`) by default.
+`Jenkinsfile` targets `agent { label 'netinfrax-agent' }`, runs all 15 mandatory CI stages (`Checkout Source Code`, `Verify Build Environment`, `Install Frontend Dependencies`, `Frontend ESLint`, `Frontend Vitest` with LCOV coverage, `Frontend Production Build`, `Install Backend Dependencies`, `Backend Ruff`, `Backend Pytest`, `Backend Coverage`, `Collector Testing` with XML coverage, `Docker Compose Validation`, `Docker Image Build` via rootless BuildKit, `Publish Test Reports` via JUnit XML, `Archive Build Artifacts`), optionally runs `Optional. SonarQube Code Analysis` (`withSonarQubeEnv('NetInfraX-SonarQube')`) and `Optional. SonarQube Quality Gate` (`waitForQualityGate abortPipeline: true`) when `RUN_SONARQUBE=true`, keeps external Trivy/Snyk scans optional, and disables AWS ECR/EKS/Staging/Production stages (`ENABLE_AWS_DEPLOY=false`) by default.
 
 ---
 

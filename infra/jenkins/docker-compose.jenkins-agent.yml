@@ -30,16 +30,23 @@ services:
       - path: .env.jenkins
         required: false
     environment:
-      JENKINS_URL: ${JENKINS_URL:-http://netinfrax-jenkins:8080}
       JENKINS_WEB_SOCKET: "true"
-      JENKINS_AGENT_NAME: ${JENKINS_AGENT_NAME:-netinfrax-agent}
       JENKINS_AGENT_WORKDIR: /home/jenkins/agent
-      JENKINS_SECRET: ${JENKINS_AGENT_SECRET:-}
       BUILDKIT_ADDR: tcp://netinfrax-buildkit:1234
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        export JENKINS_URL="$${JENKINS_URL:-http://netinfrax-jenkins:8080}"
+        export JENKINS_AGENT_NAME="$${JENKINS_AGENT_NAME:-netinfrax-agent}"
+        export JENKINS_SECRET="$${JENKINS_SECRET:-$${JENKINS_AGENT_SECRET:-}}"
+        exec /usr/local/bin/jenkins-agent "$$@"
+      - --
     volumes:
       - netinfrax_agent_workspace:/home/jenkins/agent
       - netinfrax_agent_uv_cache:/home/jenkins/.cache/uv
       - netinfrax_agent_npm_cache:/home/jenkins/.npm
+      - netinfrax_agent_sonar_cache:/home/jenkins/.sonar
     mem_limit: 2560m
     cpus: 4.0
     networks:
@@ -50,6 +57,7 @@ volumes:
   netinfrax_agent_workspace:
   netinfrax_agent_uv_cache:
   netinfrax_agent_npm_cache:
+  netinfrax_agent_sonar_cache:
 
 networks:
   netinfrax-ci:

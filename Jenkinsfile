@@ -18,7 +18,7 @@ pipeline {
     booleanParam(
       name: 'RUN_SONARQUBE',
       defaultValue: false,
-      description: 'Run optional SonarQube analysis (requires SONAR_TOKEN and sonar-scanner)'
+      description: 'Run optional SonarQube analysis and Quality Gate (requires NetInfraX-SonarQube server, sonarqube-netinfrax-token credential, and webhook)'
     )
     booleanParam(
       name: 'RUN_SECURITY_SCANS',
@@ -66,6 +66,7 @@ pipeline {
           docker buildx version
           curl --version | head -n 1
           jq --version
+          sonar-scanner --version
         '''
       }
     }
@@ -90,8 +91,8 @@ pipeline {
       steps {
         dir('frontend') {
           sh '''
-            mkdir -p reports
-            npx vitest --run --reporter=default --reporter=junit --outputFile=reports/vitest-junit.xml
+            mkdir -p reports coverage
+            npx vitest run --coverage --reporter=default --reporter=junit --outputFile=reports/vitest-junit.xml
           '''
         }
       }
@@ -147,7 +148,7 @@ pipeline {
             mkdir -p reports
             uv sync --frozen
             uv run ruff check agent tests
-            uv run pytest -v --junitxml=reports/collector-junit.xml
+            uv run pytest -v --cov=agent --cov-report=xml:coverage.xml --cov-report=term-missing --junitxml=reports/collector-junit.xml
           '''
         }
       }
@@ -159,6 +160,7 @@ pipeline {
           docker compose config -q
           docker compose --profile full --profile collector config -q
           docker compose -f infra/jenkins/docker-compose.jenkins-agent.yml config -q
+          docker compose -f infra/sonarqube/docker-compose.sonarqube.yml config -q
         '''
       }
     }
@@ -197,7 +199,7 @@ pipeline {
     stage('15. Archive Build Artifacts') {
       steps {
         archiveArtifacts(
-          artifacts: 'frontend/dist/**, backend/coverage.xml, backend/reports/*.xml, frontend/reports/*.xml, collector/reports/*.xml, build-artifacts/*.json',
+          artifacts: 'frontend/dist/**, frontend/coverage/lcov.info, backend/coverage.xml, collector/coverage.xml, backend/reports/*.xml, frontend/reports/*.xml, collector/reports/*.xml, build-artifacts/*.json',
           fingerprint: true,
           allowEmptyArchive: false
         )
@@ -206,10 +208,38 @@ pipeline {
 
     stage('Optional. SonarQube Code Analysis') {
       when {
-        expression { return params.RUN_SONARQUBE && env.SONAR_TOKEN?.trim() }
+        expression { return params.RUN_SONARQUBE }
       }
       steps {
-        sh 'sonar-scanner -Dproject.settings=sonar-project.properties'
+        withCredentials([string(credentialsId: 'sonarqube-netinfrax-token', variable: 'SONAR_AUTH_TOKEN')]) {
+          withSonarQubeEnv(installationName: 'NetInfraX-SonarQube', credentialsId: 'sonarqube-netinfrax-token') {
+            sh '''
+              set +x
+              export SONAR_TOKEN="${SONAR_AUTH_TOKEN}"
+              if [ -z "${SONAR_HOST_URL:-}" ] || [ -z "${SONAR_TOKEN:-}" ]; then
+                echo "ERROR: SonarQube server 'NetInfraX-SonarQube' or credential 'sonarqube-netinfrax-token' is missing." >&2
+                exit 1
+              fi
+              if ! curl -fsS --max-time 5 "${SONAR_HOST_URL%/}/api/system/status" | grep -q '"status":"UP"'; then
+                echo "ERROR: SonarQube at ${SONAR_HOST_URL} is unreachable or not UP." >&2
+                exit 1
+              fi
+              sonar-scanner -Dproject.settings=sonar-project.properties
+            '''
+          }
+        }
+      }
+    }
+
+    stage('Optional. SonarQube Quality Gate') {
+      when {
+        expression { return params.RUN_SONARQUBE }
+      }
+      steps {
+        echo 'Waiting for SonarQube Quality Gate result via webhook (http://netinfrax-jenkins:8080/sonarqube-webhook/)...'
+        timeout(time: 10, unit: 'MINUTES') {
+          waitForQualityGate abortPipeline: true
+        }
       }
     }
 
