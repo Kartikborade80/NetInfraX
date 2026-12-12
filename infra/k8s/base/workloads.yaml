@@ -1,0 +1,162 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: netinfrax
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: netinfrax-backend
+  namespace: netinfrax
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: netinfrax-backend
+  template:
+    metadata:
+      labels:
+        app: netinfrax-backend
+    spec:
+      containers:
+        - name: backend
+          image: 000000000000.dkr.ecr.us-east-1.amazonaws.com/netinfrax-backend:latest
+          ports:
+            - containerPort: 8000
+          envFrom:
+            - secretRef:
+                name: netinfrax-secrets
+          readinessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8000
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /api/v1/health
+              port: 8000
+            initialDelaySeconds: 20
+            periodSeconds: 15
+          resources:
+            requests:
+              cpu: 250m
+              memory: 512Mi
+            limits:
+              cpu: "1"
+              memory: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: netinfrax-backend
+  namespace: netinfrax
+spec:
+  selector:
+    app: netinfrax-backend
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: netinfrax-celery-worker
+  namespace: netinfrax
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: netinfrax-celery-worker
+  template:
+    metadata:
+      labels:
+        app: netinfrax-celery-worker
+    spec:
+      containers:
+        - name: worker
+          image: 000000000000.dkr.ecr.us-east-1.amazonaws.com/netinfrax-backend:latest
+          command: ["celery", "-A", "app.tasks.worker.celery_app", "worker", "--loglevel=info"]
+          envFrom:
+            - secretRef:
+                name: netinfrax-secrets
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: netinfrax-frontend
+  namespace: netinfrax
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: netinfrax-frontend
+  template:
+    metadata:
+      labels:
+        app: netinfrax-frontend
+    spec:
+      containers:
+        - name: frontend
+          image: 000000000000.dkr.ecr.us-east-1.amazonaws.com/netinfrax-frontend:latest
+          ports:
+            - containerPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: netinfrax-frontend
+  namespace: netinfrax
+spec:
+  selector:
+    app: netinfrax-frontend
+  ports:
+    - port: 80
+      targetPort: 80
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: netinfrax-ingress
+  namespace: netinfrax
+  annotations:
+    kubernetes.io/ingress.class: alb
+    alb.ingress.kubernetes.io/scheme: internet-facing
+spec:
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: netinfrax-backend
+                port:
+                  number: 8000
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: netinfrax-frontend
+                port:
+                  number: 80
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: netinfrax-backend-hpa
+  namespace: netinfrax
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: netinfrax-backend
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: 70

@@ -1,0 +1,36 @@
+---
+- name: Deploy NetInfraX On-Premises Stack
+  hosts: netinfrax_onprem
+  become: true
+  vars:
+    app_dir: /opt/netinfrax
+  tasks:
+    - name: Ensure Docker and Compose plugin packages are present
+      ansible.builtin.apt:
+        name:
+          - docker.io
+          - docker-compose-v2
+          - ufw
+        state: present
+        update_cache: true
+
+    - name: Enable firewall and allow HTTPS / SSH
+      community.general.ufw:
+        rule: allow
+        port: "{{ item }}"
+      loop:
+        - "22"
+        - "80"
+        - "443"
+
+    - name: Ensure NetInfraX application directory exists
+      ansible.builtin.file:
+        path: "{{ app_dir }}"
+        state: directory
+        mode: "0750"
+
+    - name: Start isolated on-premises full Docker Compose stack
+      ansible.builtin.command:
+        cmd: docker compose --profile full up -d
+        chdir: "{{ app_dir }}"
+      changed_when: false

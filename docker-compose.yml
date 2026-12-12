@@ -1,0 +1,238 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: netinfrax-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-netinfrax}
+      POSTGRES_USER: ${POSTGRES_USER:-netinfrax_app}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-netinfrax_dev_password}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-netinfrax_app} -d ${POSTGRES_DB:-netinfrax}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: netinfrax-redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: pgsty/minio:latest
+    container_name: netinfrax-minio
+    restart: unless-stopped
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-netinfrax_minio}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-netinfrax_minio_secret}
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio-init:
+    image: pgsty/mc:latest
+    container_name: netinfrax-minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY:-netinfrax_minio}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY:-netinfrax_minio_secret}
+      S3_BUCKET_BACKUPS: ${S3_BUCKET_BACKUPS:-netinfrax-backups}
+      S3_BUCKET_DOCUMENTS: ${S3_BUCKET_DOCUMENTS:-netinfrax-documents}
+      S3_BUCKET_REPORTS: ${S3_BUCKET_REPORTS:-netinfrax-reports}
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set local http://minio:9000 \"$${MINIO_ROOT_USER}\" \"$${MINIO_ROOT_PASSWORD}\" &&
+      mc mb --ignore-existing local/$${S3_BUCKET_BACKUPS} &&
+      mc mb --ignore-existing local/$${S3_BUCKET_DOCUMENTS} &&
+      mc mb --ignore-existing local/$${S3_BUCKET_REPORTS}
+      "
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: netinfrax-prometheus
+    restart: unless-stopped
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ./infra/monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9090:9090"
+
+  loki:
+    image: grafana/loki:latest
+    container_name: netinfrax-loki
+    restart: unless-stopped
+    command: -config.file=/etc/loki/local-config.yaml
+    volumes:
+      - ./infra/monitoring/loki-config.yml:/etc/loki/local-config.yaml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: netinfrax-grafana
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+      - loki
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-netinfrax_grafana}
+    volumes:
+      - ./infra/monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3000:3000"
+
+  backend:
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+    container_name: netinfrax-backend
+    restart: unless-stopped
+    profiles: ["full"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-netinfrax_app}:${POSTGRES_PASSWORD:-netinfrax_dev_password}@postgres:5432/${POSTGRES_DB:-netinfrax}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-netinfrax_minio}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-netinfrax_minio_secret}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET_BACKUPS: ${S3_BUCKET_BACKUPS:-netinfrax-backups}
+      S3_BUCKET_DOCUMENTS: ${S3_BUCKET_DOCUMENTS:-netinfrax-documents}
+      S3_BUCKET_REPORTS: ${S3_BUCKET_REPORTS:-netinfrax-reports}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev_only_replace_in_production_64_chars_minimum}
+      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
+      AI_PROVIDER: ${AI_PROVIDER:-disabled}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:-}
+      OPENAI_API_KEY: ${OPENAI_API_KEY:-}
+    ports:
+      - "8000:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  celery-worker:
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+    container_name: netinfrax-celery-worker
+    restart: unless-stopped
+    profiles: ["full"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: ["celery", "-A", "app.tasks.worker.celery_app", "worker", "--loglevel=info"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-netinfrax_app}:${POSTGRES_PASSWORD:-netinfrax_dev_password}@postgres:5432/${POSTGRES_DB:-netinfrax}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      S3_ENDPOINT_URL: http://minio:9000
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-netinfrax_minio}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-netinfrax_minio_secret}
+      S3_REGION: ${S3_REGION:-us-east-1}
+      S3_BUCKET_BACKUPS: ${S3_BUCKET_BACKUPS:-netinfrax-backups}
+      S3_BUCKET_DOCUMENTS: ${S3_BUCKET_DOCUMENTS:-netinfrax-documents}
+      S3_BUCKET_REPORTS: ${S3_BUCKET_REPORTS:-netinfrax-reports}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev_only_replace_in_production_64_chars_minimum}
+      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
+
+  celery-beat:
+    build:
+      context: .
+      dockerfile: infra/docker/backend.Dockerfile
+    container_name: netinfrax-celery-beat
+    restart: unless-stopped
+    profiles: ["full"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    command: ["celery", "-A", "app.tasks.worker.celery_app", "beat", "--loglevel=info", "-s", "/tmp/celerybeat-schedule"]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-netinfrax_app}:${POSTGRES_PASSWORD:-netinfrax_dev_password}@postgres:5432/${POSTGRES_DB:-netinfrax}
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-dev_only_replace_in_production_64_chars_minimum}
+      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY:-}
+
+  frontend:
+    build:
+      context: .
+      dockerfile: infra/docker/frontend.Dockerfile
+    container_name: netinfrax-frontend
+    restart: unless-stopped
+    profiles: ["full"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "5173:80"
+
+  collector:
+    build:
+      context: .
+      dockerfile: infra/docker/collector.Dockerfile
+    container_name: netinfrax-collector
+    restart: unless-stopped
+    profiles: ["collector"]
+    depends_on:
+      backend:
+        condition: service_healthy
+    environment:
+      NETINFRAX_BACKEND_URL: http://backend:8000/api/v1
+      NETINFRAX_COLLECTOR_ID: ${NETINFRAX_COLLECTOR_ID:-}
+      NETINFRAX_COLLECTOR_TOKEN: ${NETINFRAX_COLLECTOR_TOKEN:-}
+      COLLECTOR_MODE: ${COLLECTOR_MODE:-lab}
+
+volumes:
+  postgres_data:
+  redis_data:
+  minio_data:
+  prometheus_data:
+  loki_data:
+  grafana_data:

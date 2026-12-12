@@ -1,0 +1,219 @@
+# NetInfraX — Enterprise Network Infrastructure Management Platform
+
+NetInfraX is a full-stack enterprise network infrastructure management, interactive diagramming, monitoring, asset/IPAM/VLAN governance, and troubleshooting platform.
+
+## Architecture Overview
+
+- **Frontend (`frontend/`)**: React 18 (strictly `.js` and `.jsx` files — no TypeScript or Next.js), Vite, Tailwind CSS, Shadcn-style UI primitives, React Router DOM, React Flow (`@xyflow/react`), Zustand, Axios, Lucide React, Dagre, `html-to-image`, `jspdf`, `qrcode.react`.
+- **Backend (`backend/`)**: Python 3.12+, FastAPI, REST APIs + WebSockets (`/api/v1/ssh/ws/{session_id}`, `/api/v1/monitoring/ws`), SQLAlchemy 2.x, Alembic migrations, Pydantic v2, Celery + Redis, NetworkX, ReportLab (PDF), OpenPyXL (Excel), Prometheus `/metrics`.
+- **Local Network Collector Agent (`collector/`)**: Standalone outbound-authenticated Python agent (`agent/main.py`) with durable SQLite offline buffering (`OfflineBufferQueue`), authorized CIDR/ICMP/DNS scanning, telemetry push, and optional vendor library extras (`netmiko`, `napalm`, `pysnmp`).
+- **Infrastructure & DevOps (`infra/`, `docker-compose.yml`, `Jenkinsfile`, `tests/e2e/`)**:
+  - Docker Compose stack: PostgreSQL 16, Redis 7, MinIO (`pgsty/minio` + `pgsty/mc`), Prometheus, Grafana Loki, Grafana, plus optional `--profile full` (`backend`, `celery-worker`, `celery-beat`, `frontend` Nginx) and `--profile collector`.
+  - AWS Terraform IaC (`infra/terraform/`): VPC, subnets, security groups, EKS, ECR, RDS PostgreSQL, S3, Secrets Manager, ALB, Route 53, ACM, CloudWatch.
+  - Kubernetes Kustomize base + staging/production overlays (`infra/k8s/`).
+  - Ansible playbooks (`infra/ansible/`) for on-premises and collector host provisioning.
+  - 22-stage CI/CD pipeline (`Jenkinsfile`), SonarQube config (`sonar-project.properties`), and Playwright E2E suite (`tests/e2e/`).
+
+---
+
+## Windows 10 / 11 Prerequisites
+
+1. **Docker Desktop for Windows** (with WSL 2 backend enabled) and `docker compose` plugin.
+   - Start Docker Desktop before running any `docker compose` commands.
+2. **Python 3.11 / 3.12+** and **`uv`** (`https://docs.astral.sh/uv/`).
+3. **Node.js 22+ / npm** (`https://nodejs.org/`).
+4. **Git** (`https://git-scm.com/`).
+
+---
+
+## Quick Start on Windows (PowerShell)
+
+### 1. Prepare Environment Secrets (`.env`)
+
+Copy `.env.example` to `.env` (never commit `.env` to Git):
+
+```powershell
+Copy-Item .env.example .env
+```
+
+Generate cryptographically random keys for `JWT_SECRET_KEY` and `CREDENTIALS_ENCRYPTION_KEY`:
+
+```powershell
+backend\.venv\Scripts\python.exe -c "import secrets, cryptography.fernet as f; print('JWT_SECRET_KEY=' + secrets.token_urlsafe(48)); print('CREDENTIALS_ENCRYPTION_KEY=' + f.Fernet.generate_key().decode())"
+```
+
+Open `.env` and replace all `CHANGE_ME_*` placeholders (`JWT_SECRET_KEY`, `CREDENTIALS_ENCRYPTION_KEY`, `POSTGRES_PASSWORD`, `S3_ACCESS_KEY`/`S3_SECRET_KEY`, `GRAFANA_PASSWORD`, and keep `DATABASE_URL` password matching `POSTGRES_PASSWORD`).
+
+---
+
+### Option A — One-Command Full Docker Compose Stack
+
+Build and start **PostgreSQL, Redis, MinIO (+ bucket init), Prometheus, Loki, Grafana, FastAPI Backend, Celery Worker, Celery Beat, and Nginx Frontend** in one command:
+
+```powershell
+docker compose --profile full up -d --build
+```
+
+Verify container health:
+
+```powershell
+docker compose --profile full ps
+```
+
+Optional containerized collector (`--profile collector`):
+
+```powershell
+docker compose --profile full --profile collector up -d --build
+```
+
+---
+
+### Option B — Hybrid Local Development (Recommended While Coding)
+
+#### 1. Start Infrastructure Containers (PostgreSQL, Redis, MinIO, Monitoring)
+
+```powershell
+docker compose up -d postgres redis minio minio-init prometheus loki grafana
+docker compose ps
+```
+
+#### 2. Backend Setup, Alembic Migrations & FastAPI Server
+
+```powershell
+cd backend
+uv sync
+uv run alembic upgrade head
+uv run uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+```
+
+#### 3. Background Worker & Beat Scheduler (Separate Terminals on Windows)
+
+Celery requires `--pool=solo` on Windows:
+
+```powershell
+cd backend
+uv run celery -A app.tasks.worker.celery_app worker --pool=solo --loglevel=info
+```
+
+Scheduler terminal:
+
+```powershell
+cd backend
+uv run celery -A app.tasks.worker.celery_app beat --loglevel=info -s celerybeat-schedule
+```
+
+#### 4. Frontend Setup & Vite Dev Server (Separate Terminal)
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+#### 5. Optional Local Network Collector Agent (Separate Terminal)
+
+1. Sign in to NetInfraX UI -> **Discovery & Operations -> Local Collectors -> Register Collector**.
+2. Copy the generated `agent_identifier` and `plaintext_token` (shown once).
+3. Run the collector locally inside your authorized network:
+
+```powershell
+cd collector
+uv sync
+$env:NETINFRAX_BACKEND_URL="http://localhost:8000/api/v1"
+$env:NETINFRAX_COLLECTOR_ID="col-xxxxxxxxxx"
+$env:NETINFRAX_COLLECTOR_TOKEN="nxc_xxxxxxxxxxxxxxxx"
+$env:COLLECTOR_MODE="lab" # or "production" for authorized internal CIDR probes
+uv run python -m agent.main
+```
+
+*(Append `$env:COLLECTOR_RUN_ONCE="1"` for a single heartbeat/poll/sync execution.)*
+
+---
+
+## Local Service URLs
+
+| Service | Local URL | Notes |
+|---|---|---|
+| **NetInfraX Web App (UI)** | `http://localhost:5173` | React SPA (Vite dev or Nginx in `--profile full`) |
+| **FastAPI Swagger API Docs** | `http://localhost:8000/docs` | OpenAPI interactive docs |
+| **Backend Health Endpoint** | `http://localhost:8000/api/v1/health` | Verifies PostgreSQL `SELECT 1` |
+| **Prometheus Metrics** | `http://localhost:8000/metrics` | Raw FastAPI Prometheus scrape endpoint |
+| **Prometheus UI** | `http://localhost:9090` | Targets & alert rule metrics |
+| **Grafana** | `http://localhost:3000` | Login with `GRAFANA_USER` / `GRAFANA_PASSWORD` from `.env` |
+| **MinIO Object Storage Console** | `http://localhost:9001` | Login with `S3_ACCESS_KEY` / `S3_SECRET_KEY` from `.env` |
+| **Grafana Loki** | `http://localhost:3100/ready` | Centralized log ingestion endpoint |
+
+---
+
+## Creating Your Administrator Account & Demo Lab Workspace
+
+NetInfraX intentionally avoids hardcoded credentials in version control:
+
+1. **Create a Production Organization Admin**:
+   - Open `http://localhost:5173/register`.
+   - Select **Production Workspace** (starts clean with zero fabricated devices).
+   - Enter your organization name, full name, valid work email (avoid reserved `.local` domains because RFC 6761 `EmailStr` rejects `.local`), and a strong password (`8+` characters).
+2. **Create an Isolated Demo / Lab Workspace**:
+   - Open `http://localhost:5173/register`.
+   - Select **Isolated Lab / Demo** and check **Pre-seed sample isolated lab topology**.
+   - All seeded devices, telemetry, and lab SSH outputs display an explicit **`ISOLATED LAB / DEMO MODE`** banner and are isolated from production tenants.
+3. **Enable TOTP MFA**:
+   - After signing in, open **Administration -> User Profile** (`/profile`) -> **Set Up Authenticator MFA**.
+
+---
+
+## Running Tests, Linters & Security Checks
+
+```powershell
+# Backend unit/API integration tests (SQLite TestClient) + Ruff
+cd backend
+uv run pytest -v --cov=app
+uv run ruff check app tests
+cd ..
+
+# Collector unit tests + Ruff
+cd collector
+uv run pytest -v
+uv run ruff check agent tests
+cd ..
+
+# Frontend ESLint, Vitest, production bundle & audit
+cd frontend
+npm run lint
+npm run test -- --run
+npm run build
+npm audit --omit=dev --audit-level=high
+cd ..
+
+# Playwright End-to-End tests (requires frontend :5173 and backend :8000 running)
+cd tests\e2e
+npm install
+npx playwright install chromium
+npx playwright test
+cd ..\..
+```
+
+---
+
+## GitHub, Docker & Jenkins CI/CD Preparation
+
+1. **Verify Clean Repository Status**:
+   - Confirm `.env`, virtual environments (`.venv/`), `node_modules/`, and generated artifacts are ignored (`git status --short`).
+2. **Push to GitHub**:
+   ```powershell
+   git add .
+   git commit -m "Prepare NetInfraX local stack and CI/CD pipeline"
+   git branch -M main
+   git remote add origin https://github.com/<your-org>/NetInfraX.git
+   git push -u origin main
+   ```
+3. **Jenkins Pipeline (`Jenkinsfile`)**:
+   - Configure Jenkins credentials/environment variables (`AWS_ACCOUNT_ID`, `SONAR_TOKEN`, AWS ECR/EKS permissions) and GitHub webhook trigger; `Jenkinsfile` automates install, `ruff`/`eslint`, `pytest`/`vitest`, `sonar-scanner`, `trivy`/`snyk`, Docker builds (`infra/docker/*.Dockerfile`), ECR push, staging deploy, Playwright E2E, manual production approval gate, EKS rollout, and rollback guard.
+
+---
+
+## Current Scope & Deployment-Time Integrations
+
+- **Collector Hardware Drivers**: Outbound agent HTTP polling, offline SQLite queuing, authorized IPv4 TCP/DNS scanning, and ping diagnostics are active. Optional `netmiko`, `napalm`, and `pysnmp` packages are declared under `collector/pyproject.toml` `[project.optional-dependencies].network` for site-specific hardware integration.
+- **Browser SSH Terminal**: Role/permission validation, Vault credential encryption, read-only guards, critical-command approval gating, activity logs, and `lab` CLI simulation are active; `production` SSH commands queue relay intents for an authorized branch collector rather than opening direct public-internet SSH sockets from the API container.
+- **Email & Enterprise SSO / External Scanners**: In-app alert/report persistence and notification records are active; external SMTP relay, SAML/OIDC IdP credentials, live LLM keys (`GEMINI_API_KEY`/`OPENAI_API_KEY`/`OLLAMA_BASE_URL`), SonarQube, Trivy, and Snyk run when connected in staging/CI.

@@ -1,0 +1,6 @@
+[netinfrax_onprem]
+onprem-server-01 ansible_host=10.20.0.10 ansible_user=ubuntu
+
+[branch_collectors]
+collector-hq-01 ansible_host=10.20.1.50 ansible_user=ubuntu
+collector-branch-02 ansible_host=10.30.1.50 ansible_user=ubuntu

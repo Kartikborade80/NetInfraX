@@ -1,0 +1,25 @@
+---
+- name: Provision NetInfraX Branch Local Network Collector Agent
+  hosts: branch_collectors
+  become: true
+  vars:
+    collector_dir: /opt/netinfrax-collector
+  tasks:
+    - name: Install Python 3 and Docker runtime
+      ansible.builtin.apt:
+        name:
+          - python3
+          - python3-venv
+          - docker.io
+        state: present
+        update_cache: true
+
+    - name: Ensure collector directory exists with restricted permissions
+      ansible.builtin.file:
+        path: "{{ collector_dir }}"
+        state: directory
+        mode: "0700"
+
+    - name: Remind operator to configure outbound collector credentials in .env
+      ansible.builtin.debug:
+        msg: "Place NETINFRAX_BACKEND_URL, NETINFRAX_COLLECTOR_ID, and NETINFRAX_COLLECTOR_TOKEN in {{ collector_dir }}/.env"
