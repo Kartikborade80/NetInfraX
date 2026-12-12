@@ -257,20 +257,20 @@ Return to **Manage Jenkins** -> **Nodes**: `netinfrax-agent` should now show as 
 
 ### 5. Push Changes to GitHub (Before Triggering `NetInfraX-CI`)
 
-`NetInfraX-CI` pulls `Jenkinsfile` from `https://github.com/Kartikborade80/NetInfraX.git` (`*/main`) using credential ID `github-netinfrax`. Always exclude secrets (`.env`, `infra/jenkins/.env.jenkins`, `infra/sonarqube/.env.sonarqube`) and generated runtime files (`backend/celerybeat-schedule.*`):
+`NetInfraX-CI` pulls `Jenkinsfile` from `https://github.com/Kartikborade80/NetInfraX.git` (`*/main`) using credential ID `github-netinfrax`. Always exclude secrets (`.env`, `infra/jenkins/.env.jenkins`, `infra/sonarqube/.env.sonarqube`) and generated reports/archives (`security-reports/`, `build-artifacts/`, `backend/celerybeat-schedule.*`):
 
 ```powershell
 git status --short
-git add .gitignore Jenkinsfile README.md docker-compose.yml sonar-project.properties backend/pyproject.toml backend/uv.lock collector/pyproject.toml collector/uv.lock frontend/package.json frontend/package-lock.json frontend/vite.config.js infra/jenkins/Dockerfile.agent infra/jenkins/docker-compose.jenkins-agent.yml infra/jenkins/.env.jenkins.example infra/sonarqube/docker-compose.sonarqube.yml infra/sonarqube/.env.sonarqube.example infra/sonarqube/README.md
-git commit -m "Add local SonarQube stack, SonarScanner CLI, coverage configs, and Jenkins Quality Gate stages"
+git add .gitignore .dockerignore Jenkinsfile README.md infra/jenkins/Dockerfile.agent infra/jenkins/docker-compose.jenkins-agent.yml
+git commit -m "Integrate Trivy v0.77.0 vulnerability, secret, misconfig, image, and SBOM scanning"
 git push origin main
 ```
 
-*(Local generated `backend/celerybeat-schedule.*` files are untracked via `.gitignore` and removed from the Git index with `git rm --cached`. See [infra/sonarqube/README.md](infra/sonarqube/README.md) for SonarQube server startup, token setup, and Jenkins webhook configuration.)*
+*(See [infra/sonarqube/README.md](infra/sonarqube/README.md) for SonarQube server startup, token setup, and Jenkins webhook configuration.)*
 
 ### 6. Jenkins Pipeline Stages (`Jenkinsfile`)
 
-`Jenkinsfile` targets `agent { label 'netinfrax-agent' }`, runs all 15 mandatory CI stages (`Checkout Source Code`, `Verify Build Environment`, `Install Frontend Dependencies`, `Frontend ESLint`, `Frontend Vitest` with LCOV coverage, `Frontend Production Build`, `Install Backend Dependencies`, `Backend Ruff`, `Backend Pytest`, `Backend Coverage`, `Collector Testing` with XML coverage, `Docker Compose Validation`, `Docker Image Build` via rootless BuildKit, `Publish Test Reports` via JUnit XML, `Archive Build Artifacts`), optionally runs `Optional. SonarQube Code Analysis` (`withSonarQubeEnv('NetInfraX-SonarQube')`) and `Optional. SonarQube Quality Gate` (`waitForQualityGate abortPipeline: true`) when `RUN_SONARQUBE=true`, keeps external Trivy/Snyk scans optional, and disables AWS ECR/EKS/Staging/Production stages (`ENABLE_AWS_DEPLOY=false`) by default.
+`Jenkinsfile` targets `agent { label 'netinfrax-agent' }`, runs all 15 mandatory CI stages (`Checkout Source Code`, `Verify Build Environment`, `Install Frontend Dependencies`, `Frontend ESLint`, `Frontend Vitest` with LCOV coverage, `Frontend Production Build`, `Install Backend Dependencies`, `Backend Ruff`, `Backend Pytest`, `Backend Coverage`, `Collector Testing` with XML coverage, `Docker Compose Validation`, `Docker Image Build` via rootless BuildKit, `Publish Test Reports` via JUnit XML, `Archive Build Artifacts`), optionally runs `Optional. SonarQube Code Analysis` (`withSonarQubeEnv('NetInfraX-SonarQube')`) and `Optional. SonarQube Quality Gate` (`waitForQualityGate abortPipeline: true`) when `RUN_SONARQUBE=true`, optionally runs 10 dedicated Trivy stages (`Security 1`–`Security 10` for filesystem, secret, misconfiguration, frontend/backend/collector archive image scans, CycloneDX SBOM generation, report archiving in `security-reports/`, and `ENFORCE_SECURITY_GATE` enforcement) when `RUN_SECURITY_SCANS=true` (leaving Snyk pending a separate phase), and disables AWS ECR/EKS/Staging/Production stages (`ENABLE_AWS_DEPLOY=false`) by default.
 
 ---
 

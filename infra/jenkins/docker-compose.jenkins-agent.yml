@@ -47,6 +47,7 @@ services:
       - netinfrax_agent_uv_cache:/home/jenkins/.cache/uv
       - netinfrax_agent_npm_cache:/home/jenkins/.npm
       - netinfrax_agent_sonar_cache:/home/jenkins/.sonar
+      - netinfrax_agent_trivy_cache:/home/jenkins/.cache/trivy
     mem_limit: 2560m
     cpus: 4.0
     networks:
@@ -58,6 +59,7 @@ volumes:
   netinfrax_agent_uv_cache:
   netinfrax_agent_npm_cache:
   netinfrax_agent_sonar_cache:
+  netinfrax_agent_trivy_cache:
 
 networks:
   netinfrax-ci:

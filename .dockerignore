@@ -6,8 +6,16 @@
 .ruff_cache/
 frontend/dist/
 frontend/.vite/
+frontend/coverage/
 backend/storage_fallback/
 backend/.coverage
+backend/coverage.xml
+collector/coverage.xml
+**/reports/
+build-artifacts/
+security-reports/
+trivy-*.json
+*.cdx.json
 tests/e2e/test-results/
 tests/e2e/playwright-report/
 .env

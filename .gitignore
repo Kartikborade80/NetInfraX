@@ -33,6 +33,10 @@ frontend/coverage/
 celerybeat-schedule*
 backend/celerybeat-schedule*
 build-artifacts/
+security-reports/
+.trivycache/
+*.cdx.json
+trivy-*.json
 
 # Terraform & IDE
 *.tfstate
