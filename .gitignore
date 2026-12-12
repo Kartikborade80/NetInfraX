@@ -6,7 +6,9 @@ __pycache__/
 venv/
 .pytest_cache/
 .coverage
+coverage.xml
 htmlcov/
+**/reports/
 *.sqlite3
 *.db
 
@@ -24,6 +26,10 @@ test-results/
 backend/.env
 frontend/.env
 collector/.env
+infra/jenkins/.env.jenkins
+celerybeat-schedule*
+backend/celerybeat-schedule*
+build-artifacts/
 
 # Terraform & IDE
 *.tfstate

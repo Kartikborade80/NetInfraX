@@ -132,6 +132,8 @@ uv run python -m agent.main
 
 ## Local Service URLs
 
+All Docker Compose host ports in [`docker-compose.yml`](docker-compose.yml) are bound strictly to `127.0.0.1` loopback (matching Jenkins on `127.0.0.1:8080`) so local application, database, storage, and monitoring ports are not exposed on LAN or public network interfaces.
+
 | Service | Local URL | Notes |
 |---|---|---|
 | **NetInfraX Web App (UI)** | `http://localhost:5173` | React SPA (Vite dev or Nginx in `--profile full`) |
@@ -195,20 +197,79 @@ cd ..\..
 
 ---
 
-## GitHub, Docker & Jenkins CI/CD Preparation
+## GitHub, Docker & Jenkins CI/CD Setup
 
-1. **Verify Clean Repository Status**:
-   - Confirm `.env`, virtual environments (`.venv/`), `node_modules/`, and generated artifacts are ignored (`git status --short`).
-2. **Push to GitHub**:
-   ```powershell
-   git add .
-   git commit -m "Prepare NetInfraX local stack and CI/CD pipeline"
-   git branch -M main
-   git remote add origin https://github.com/<your-org>/NetInfraX.git
-   git push -u origin main
-   ```
-3. **Jenkins Pipeline (`Jenkinsfile`)**:
-   - Configure Jenkins credentials/environment variables (`AWS_ACCOUNT_ID`, `SONAR_TOKEN`, AWS ECR/EKS permissions) and GitHub webhook trigger; `Jenkinsfile` automates install, `ruff`/`eslint`, `pytest`/`vitest`, `sonar-scanner`, `trivy`/`snyk`, Docker builds (`infra/docker/*.Dockerfile`), ECR push, staging deploy, Playwright E2E, manual production approval gate, EKS rollout, and rollback guard.
+### 1. Jenkins Controller & Dedicated Build Agent Architecture
+
+Do not install Node.js, Python, `uv`, or Docker inside the `netinfrax-jenkins` controller container. NetInfraX isolates builds in dedicated containers over the Docker bridge network `netinfrax-ci`:
+
+- **Jenkins Controller**: `netinfrax-jenkins` (`jenkins/jenkins:lts-jdk21`, persistent volume `netinfrax_jenkins_home`, UI on `http://localhost:8080`).
+- **Build Agent (`netinfrax-agent`)**: Built from [`infra/jenkins/Dockerfile.agent`](infra/jenkins/Dockerfile.agent) (`jenkins/inbound-agent:latest-jdk21`, non-root user `jenkins` UID `1000`) with OpenJDK 21, Git 2.47+, Node.js 22 LTS + npm, Python 3.12 + `uv`, Docker CLI, Docker Buildx, Docker Compose v2, `curl`, `jq`, and Linux native build headers (`build-essential`, `libpq-dev`, `libffi-dev`, `libssl-dev`).
+- **Isolated Rootless Docker Builder (`netinfrax-buildkit`)**: Runs `moby/buildkit:rootless` (`user: 1000:1000`, `seccomp=unconfined`, `apparmor=unconfined`) on `tcp://netinfrax-buildkit:1234` inside `netinfrax-ci` **without** mounting `/var/run/docker.sock` and **without** `--privileged`.
+
+### 2. Connect Network, Build Agent Image & Start Rootless BuildKit
+
+```powershell
+# 1. Create the shared isolated CI network and attach the existing controller (non-destructive)
+docker network create netinfrax-ci
+docker network connect netinfrax-ci netinfrax-jenkins
+
+# 2. Build the agent image and start the rootless BuildKit builder
+docker compose -f infra/jenkins/docker-compose.jenkins-agent.yml build jenkins-agent
+docker compose -f infra/jenkins/docker-compose.jenkins-agent.yml up -d buildkit
+```
+
+### 3. Configure `netinfrax-agent` in Jenkins Dashboard (`http://localhost:8080`)
+
+1. Sign in to Jenkins at `http://localhost:8080`.
+2. Open **Manage Jenkins** -> **Nodes** (or **Nodes and Clouds** -> **Nodes**).
+3. Click **+ New Node** (`New node`):
+   - **Node name**: `netinfrax-agent`
+   - Select **Permanent Agent** and click **Create**.
+4. Configure the agent fields:
+   - **Number of executors**: `2`
+   - **Remote root directory**: `/home/jenkins/agent`
+   - **Labels**: `netinfrax-agent`
+   - **Usage**: Select **Only build jobs with label expressions matching this node**
+   - **Launch method**: Select **Launch agent by connecting it to the controller**
+   - Check **Use WebSocket** (connects over HTTP port `8080`, requiring zero extra host ports)
+   - **Availability**: Select **Keep this agent online as much as possible**
+   - **Node Properties**: Leave unchecked unless overriding tool paths (tools are preconfigured in `PATH`)
+5. Click **Save**.
+6. Click **`netinfrax-agent`** in the Nodes table and copy only the `-secret <TOKEN>` value from the controller's CLI command instructions (never commit or share the secret).
+
+### 4. Supply the Secret & Start the Agent Container
+
+```powershell
+# 1. Copy the template to gitignored infra/jenkins/.env.jenkins
+Copy-Item infra\jenkins\.env.jenkins.example infra\jenkins\.env.jenkins
+# Edit infra\jenkins\.env.jenkins and replace REPLACE_WITH_SECRET_FROM_JENKINS_UI with your secret
+
+# 2. Start the agent container (connects via http://netinfrax-jenkins:8080 with WebSocket)
+docker compose -f infra/jenkins/docker-compose.jenkins-agent.yml up -d
+
+# 3. Verify the agent connected cleanly (look for "Connected" in logs)
+docker logs netinfrax-agent --tail 25
+```
+
+Return to **Manage Jenkins** -> **Nodes**: `netinfrax-agent` should now show as **Online**. Open job **`NetInfraX-CI`** and click **Build Now**.
+
+### 5. Push Changes to GitHub (Before Triggering `NetInfraX-CI`)
+
+`NetInfraX-CI` pulls `Jenkinsfile` from `https://github.com/Kartikborade80/NetInfraX.git` (`*/main`) using credential ID `github-netinfrax`. Always exclude secrets (`.env`, `infra/jenkins/.env.jenkins`) and generated runtime files (`backend/celerybeat-schedule.*`):
+
+```powershell
+git status --short
+git add .gitignore Jenkinsfile README.md docker-compose.yml backend/pyproject.toml backend/uv.lock collector/pyproject.toml infra/jenkins/Dockerfile.agent infra/jenkins/docker-compose.jenkins-agent.yml infra/jenkins/.env.jenkins.example
+git commit -m "Harden Compose ports, fix Celery packaging, and finalize Jenkins CI pipeline"
+git push origin main
+```
+
+*(Local generated `backend/celerybeat-schedule.*` files are untracked via `.gitignore` and removed from the Git index with `git rm --cached`.)*
+
+### 6. Jenkins Pipeline Stages (`Jenkinsfile`)
+
+`Jenkinsfile` targets `agent { label 'netinfrax-agent' }`, runs all 15 mandatory CI stages (`Checkout Source Code`, `Verify Build Environment`, `Install Frontend Dependencies`, `Frontend ESLint`, `Frontend Vitest`, `Frontend Production Build`, `Install Backend Dependencies`, `Backend Ruff`, `Backend Pytest`, `Backend Coverage`, `Collector Testing`, `Docker Compose Validation`, `Docker Image Build` via rootless BuildKit, `Publish Test Reports` via JUnit XML, `Archive Build Artifacts`), keeps SonarQube and external Trivy/Snyk scans optional via boolean parameters, and disables AWS ECR/EKS/Staging/Production stages (`ENABLE_AWS_DEPLOY=false`) by default.
 
 ---
 

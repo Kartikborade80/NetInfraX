@@ -1,0 +1,57 @@
+services:
+  buildkit:
+    image: moby/buildkit:rootless
+    container_name: netinfrax-buildkit
+    restart: unless-stopped
+    user: "1000:1000"
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined
+    command:
+      - --addr
+      - tcp://0.0.0.0:1234
+    volumes:
+      - netinfrax_buildkit_cache:/home/user/.local/share/buildkit
+    mem_limit: 2g
+    cpus: 4.0
+    networks:
+      - netinfrax-ci
+
+  jenkins-agent:
+    build:
+      context: ../..
+      dockerfile: infra/jenkins/Dockerfile.agent
+    image: netinfrax-jenkins-agent:latest
+    container_name: netinfrax-agent
+    restart: unless-stopped
+    depends_on:
+      - buildkit
+    env_file:
+      - path: .env.jenkins
+        required: false
+    environment:
+      JENKINS_URL: ${JENKINS_URL:-http://netinfrax-jenkins:8080}
+      JENKINS_WEB_SOCKET: "true"
+      JENKINS_AGENT_NAME: ${JENKINS_AGENT_NAME:-netinfrax-agent}
+      JENKINS_AGENT_WORKDIR: /home/jenkins/agent
+      JENKINS_SECRET: ${JENKINS_AGENT_SECRET:-}
+      BUILDKIT_ADDR: tcp://netinfrax-buildkit:1234
+    volumes:
+      - netinfrax_agent_workspace:/home/jenkins/agent
+      - netinfrax_agent_uv_cache:/home/jenkins/.cache/uv
+      - netinfrax_agent_npm_cache:/home/jenkins/.npm
+    mem_limit: 2560m
+    cpus: 4.0
+    networks:
+      - netinfrax-ci
+
+volumes:
+  netinfrax_buildkit_cache:
+  netinfrax_agent_workspace:
+  netinfrax_agent_uv_cache:
+  netinfrax_agent_npm_cache:
+
+networks:
+  netinfrax-ci:
+    external: true
+    name: netinfrax-ci
