@@ -278,3 +278,19 @@ git push origin main
 - **Collector Hardware Drivers**: Outbound agent HTTP polling, offline SQLite queuing, authorized IPv4 TCP/DNS scanning, and ping diagnostics are active. Optional `netmiko`, `napalm`, and `pysnmp` packages are declared under `collector/pyproject.toml` `[project.optional-dependencies].network` for site-specific hardware integration.
 - **Browser SSH Terminal**: Role/permission validation, Vault credential encryption, read-only guards, critical-command approval gating, activity logs, and `lab` CLI simulation are active; `production` SSH commands queue relay intents for an authorized branch collector rather than opening direct public-internet SSH sockets from the API container.
 - **Email & Enterprise SSO / External Scanners**: In-app alert/report persistence and notification records are active; external SMTP relay, SAML/OIDC IdP credentials, live LLM keys (`GEMINI_API_KEY`/`OPENAI_API_KEY`/`OLLAMA_BASE_URL`), SonarQube, Trivy, and Snyk run when connected in staging/CI.
+
+## Automated Continuous Integration
+
+NetInfraX uses Jenkins for automated continuous integration.
+
+### Build Trigger Configuration
+
+- Trigger Method: Poll SCM
+- Polling Schedule: H/5 * * * *
+- Monitored Branch: main
+- Build Agent: netinfrax-agent
+- Docker Builder: netinfrax-rootless
+
+The Jenkins pipeline automatically detects new commits and
+executes code quality checks, automated tests, production
+builds, Docker image builds, and artifact generation.
